@@ -82,6 +82,62 @@ fn parent_of(ino: u64) -> u64 {
 
 struct IamFs;
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_dir_ino_encodes_uid_in_upper_32_bits() {
+        assert_eq!(user_dir_ino(1001), 1001_u64 << 32);
+    }
+
+    #[test]
+    fn user_dir_uid_round_trips() {
+        assert_eq!(user_dir_uid(user_dir_ino(1001)), Some(1001));
+        assert_eq!(user_dir_uid(user_dir_ino(1002)), Some(1002));
+    }
+
+    #[test]
+    fn user_dir_uid_rejects_static_inodes() {
+        // Static inodes 1-10 must not be misidentified as user directories
+        for ino in 1..=10 {
+            assert_eq!(user_dir_uid(ino), None, "inode {ino} wrongly identified as user dir");
+        }
+    }
+
+    #[test]
+    fn user_dir_uid_rejects_non_zero_sub_id() {
+        // An inode with uid=1001 but sub-id=1 is a user attribute file, not the directory
+        let attr_file_ino = user_dir_ino(1001) | 1;
+        assert_eq!(user_dir_uid(attr_file_ino), None);
+    }
+
+    #[test]
+    fn static_attr_returns_none_for_unknown_inode() {
+        assert!(static_attr(99).is_none());
+        assert!(static_attr(user_dir_ino(1001)).is_none());
+    }
+
+    #[test]
+    fn static_attr_directories_are_world_traversable() {
+        for ino in [1u64, 2, 3, 4, 6, 7, 8, 10] {
+            let attr = static_attr(ino).unwrap();
+            assert_eq!(attr.perm, 0o755, "inode {ino} should be 0755");
+        }
+    }
+
+    #[test]
+    fn parent_of_root_returns_itself() {
+        assert_eq!(parent_of(1), 1);
+    }
+
+    #[test]
+    fn parent_of_known_child() {
+        assert_eq!(parent_of(3), 2); // users/by-id parent is users
+        assert_eq!(parent_of(7), 6); // groups/by-id parent is groups
+    }
+}
+
 impl Filesystem for IamFs {
     fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         let name = name.to_str().unwrap_or("");
