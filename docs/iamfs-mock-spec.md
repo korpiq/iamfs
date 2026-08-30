@@ -1,4 +1,4 @@
-# Executable Specification - Part B: Mock Backend Dataset Schema (Step 3)
+# Mock Backend Dataset Schema
 
 **Version:** 1.0.0 (Unprivileged Container-Safe Testing Specification)  
 **Reference Specification:** Abstract Design Document Version 1.9.0 & FUSE Rust Design Document Version 2.1.0
@@ -9,7 +9,7 @@
 
 Testing a user and group virtual filesystem typically requires root privileges and active modifications of host configuration files (like `/etc/passwd` and `/etc/group`), making automated test execution in CI/CD pipelines and sandboxed containers difficult and risky.
 
-To address this, **Step 3 (Executable Specification) Part B** defines a completely self-contained, in-memory **Mock Backend Engine**. 
+To address this, this document defines a completely self-contained, in-memory **Mock Backend Engine**. 
 * **Zero-Root Dependency:** Allows the entire BATS test suite to run in unprivileged containers or user namespaces without mutating host user tables.
 * **Deterministic Layouts:** Defines a clear, declaratively mapped configuration file (`mock_data.yaml`) that specifies the initial users, groups, and process ownership trees.
 * **Exact Test Alignment:** Provides the exact dataset required to satisfy the assertions in `iamfs-read-only-tests.bats`.

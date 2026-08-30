@@ -1,4 +1,4 @@
-# FUSE Implementation Design Document: `iamfs` (Step 2)
+# FUSE Implementation Design Document: `iamfs`
 
 **Version:** 2.1.0 (GDPR-Compliant Permissions, Multi-Backend Traits, and Subsystem Logging)  
 **Reference Specification:** Abstract Design Document Version 1.9
