@@ -34,13 +34,23 @@ const STATIC_ENTRIES: &[(u64, &str, u64, FileType)] = &[
 ];
 
 // Mock groups (per docs/iamfs-mock-spec.md §2)
+struct MockMember {
+    username: &'static str,
+    uid: u32,
+}
+
 struct MockGroup {
     gid: u32,
     name: &'static str,
+    members: &'static [MockMember],
 }
 
 const MOCK_GROUPS: &[MockGroup] = &[
-    MockGroup { gid: 2001, name: "developers" },
+    MockGroup {
+        gid: 2001,
+        name: "developers",
+        members: &[MockMember { username: "alice", uid: 1001 }],
+    },
 ];
 
 // Mock users (per docs/iamfs-mock-spec.md §2)
@@ -78,6 +88,17 @@ fn parse_group_ino(ino: u64) -> Option<(u32, u64)> {
     if ino >> 62 != 1 { return None; }
     let gid = ((ino >> 32) & 0x1FFF_FFFF) as u32;
     if gid > 0 { Some((gid, ino & 0xFFFF_FFFF)) } else { None }
+}
+
+// FNV-1a 31-bit hash with high bit set, used for member symlink sub-IDs
+// (per docs/iamfs-fuse-rust-design.md §3.1)
+fn member_sub(username: &str) -> u64 {
+    let mut h: u32 = 2166136261;
+    for b in username.bytes() {
+        h ^= b as u32;
+        h = h.wrapping_mul(16777619);
+    }
+    ((h & 0x7FFF_FFFF) | 0x8000_0000) as u64
 }
 
 fn make_attr(ino: u64, kind: FileType, perm: u16, uid: u32, gid: u32) -> FileAttr {
@@ -189,6 +210,23 @@ mod tests {
     }
 
     #[test]
+    fn member_sub_has_high_bit_set() {
+        // High bit distinguishes member symlinks from other group sub-IDs (0-4)
+        let sub = member_sub("alice");
+        assert!(sub & 0x8000_0000 != 0, "member sub-id must have bit 31 set");
+    }
+
+    #[test]
+    fn member_sub_is_deterministic() {
+        assert_eq!(member_sub("alice"), member_sub("alice"));
+    }
+
+    #[test]
+    fn member_sub_differs_by_name() {
+        assert_ne!(member_sub("alice"), member_sub("bob"));
+    }
+
+    #[test]
     fn user_attribute_inodes_have_correct_sub_ids() {
         assert_eq!(user_ino(1001, SUB_USERNAME) & 0xFFFF_FFFF, SUB_USERNAME);
         assert_eq!(user_ino(1001, SUB_SHELL) & 0xFFFF_FFFF, SUB_SHELL);
@@ -226,6 +264,14 @@ impl Filesystem for IamFs {
                 return reply.entry(&TTL, &make_attr(group_ino(gid, SUB_MEMBERS_DIR), FileType::Directory, 0o500, 0, 0), Generation(0));
             }
         }
+        if let Some((gid, SUB_MEMBERS_DIR)) = parse_group_ino(parent.0) {
+            if let Some(g) = MOCK_GROUPS.iter().find(|g| g.gid == gid) {
+                if let Some(m) = g.members.iter().find(|m| m.username == name) {
+                    let ino = group_ino(gid, member_sub(m.username));
+                    return reply.entry(&TTL, &make_attr(ino, FileType::Symlink, 0o777, 0, 0), Generation(0));
+                }
+            }
+        }
         if let Some((uid, 0)) = parse_user_ino(parent.0) {
             if let Some(u) = MOCK_USERS.iter().find(|u| u.uid == uid) {
                 let sub = match name {
@@ -247,9 +293,11 @@ impl Filesystem for IamFs {
         }
         if let Some((gid, sub)) = parse_group_ino(ino.0) {
             if let Some(g) = MOCK_GROUPS.iter().find(|g| g.gid == gid) {
+                let is_member_link = g.members.iter().any(|m| member_sub(m.username) == sub);
                 let attr = match sub {
                     0 => make_attr(ino.0, FileType::Directory, 0o550, 0, g.gid),
                     SUB_MEMBERS_DIR => make_attr(ino.0, FileType::Directory, 0o500, 0, 0),
+                    _ if is_member_link => make_attr(ino.0, FileType::Symlink, 0o777, 0, 0),
                     _ => return reply.error(Errno::ENOENT),
                 };
                 return reply.attr(&TTL, &attr);
@@ -273,6 +321,14 @@ impl Filesystem for IamFs {
         if let Some((uid, SUB_BY_NAME_LINK)) = parse_user_ino(ino.0) {
             let target = format!("../by-id/{uid}");
             return reply.data(target.as_bytes());
+        }
+        if let Some((gid, sub)) = parse_group_ino(ino.0) {
+            if let Some(g) = MOCK_GROUPS.iter().find(|g| g.gid == gid) {
+                if let Some(m) = g.members.iter().find(|m| member_sub(m.username) == sub) {
+                    let target = format!("../../../../users/by-id/{}", m.uid);
+                    return reply.data(target.as_bytes());
+                }
+            }
         }
         reply.error(Errno::ENOENT);
     }
