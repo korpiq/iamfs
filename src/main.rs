@@ -9,6 +9,7 @@ const TTL: Duration = Duration::from_secs(1);
 
 // Static inode table (per docs/iamfs-fuse-rust-design.md §3.2)
 const INO_USERS_BY_ID: u64 = 3;
+const INO_GROUPS_BY_ID: u64 = 7;
 
 // User attribute sub-IDs (per docs/iamfs-fuse-rust-design.md §3.1)
 const SUB_USERNAME: u64 = 1;
@@ -25,6 +26,16 @@ const STATIC_ENTRIES: &[(u64, &str, u64, FileType)] = &[
     (6, "by-id",   7, FileType::Directory),
     (6, "by-name", 8, FileType::Directory),
     (6, "yaml",    9, FileType::RegularFile),
+];
+
+// Mock groups (per docs/iamfs-mock-spec.md §2)
+struct MockGroup {
+    gid: u32,
+    name: &'static str,
+}
+
+const MOCK_GROUPS: &[MockGroup] = &[
+    MockGroup { gid: 2001, name: "developers" },
 ];
 
 // Mock users (per docs/iamfs-mock-spec.md §2)
@@ -51,6 +62,17 @@ fn parse_user_ino(ino: u64) -> Option<(u32, u64)> {
     if ino >> 62 != 0 { return None; }
     let uid = ((ino >> 32) & 0x1FFF_FFFF) as u32;
     if uid > 0 { Some((uid, ino & 0xFFFF_FFFF)) } else { None }
+}
+
+// Class bits 63-62 = 01 for groups; bits 60-32 = gid; bits 31-0 = sub-id
+fn group_ino(gid: u32, sub: u64) -> u64 {
+    (1_u64 << 62) | (gid as u64) << 32 | sub
+}
+
+fn parse_group_ino(ino: u64) -> Option<(u32, u64)> {
+    if ino >> 62 != 1 { return None; }
+    let gid = ((ino >> 32) & 0x1FFF_FFFF) as u32;
+    if gid > 0 { Some((gid, ino & 0xFFFF_FFFF)) } else { None }
 }
 
 fn make_attr(ino: u64, kind: FileType, perm: u16, uid: u32, gid: u32) -> FileAttr {
@@ -145,6 +167,23 @@ mod tests {
     }
 
     #[test]
+    fn group_ino_sets_class_bit_62() {
+        let ino = group_ino(2001, 0);
+        assert_eq!(ino >> 62, 1, "class bits must be 01 for groups");
+    }
+
+    #[test]
+    fn parse_group_ino_round_trips() {
+        assert_eq!(parse_group_ino(group_ino(2001, 0)), Some((2001, 0)));
+        assert_eq!(parse_group_ino(group_ino(2001, 3)), Some((2001, 3)));
+    }
+
+    #[test]
+    fn parse_group_ino_rejects_user_inodes() {
+        assert_eq!(parse_group_ino(user_ino(1001, 0)), None);
+    }
+
+    #[test]
     fn user_attribute_inodes_have_correct_sub_ids() {
         assert_eq!(user_ino(1001, SUB_USERNAME) & 0xFFFF_FFFF, SUB_USERNAME);
         assert_eq!(user_ino(1001, SUB_SHELL) & 0xFFFF_FFFF, SUB_SHELL);
@@ -162,6 +201,13 @@ impl Filesystem for IamFs {
             if let Ok(uid) = name.parse::<u32>() {
                 if let Some(u) = MOCK_USERS.iter().find(|u| u.uid == uid) {
                     return reply.entry(&TTL, &make_attr(user_ino(u.uid, 0), FileType::Directory, 0o500, u.uid, u.gid), Generation(0));
+                }
+            }
+        }
+        if parent.0 == INO_GROUPS_BY_ID {
+            if let Ok(gid) = name.parse::<u32>() {
+                if let Some(g) = MOCK_GROUPS.iter().find(|g| g.gid == gid) {
+                    return reply.entry(&TTL, &make_attr(group_ino(g.gid, 0), FileType::Directory, 0o550, 0, g.gid), Generation(0));
                 }
             }
         }
@@ -183,6 +229,15 @@ impl Filesystem for IamFs {
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
         if let Some(a) = static_attr(ino.0) {
             return reply.attr(&TTL, &a);
+        }
+        if let Some((gid, sub)) = parse_group_ino(ino.0) {
+            if let Some(g) = MOCK_GROUPS.iter().find(|g| g.gid == gid) {
+                let attr = match sub {
+                    0 => make_attr(ino.0, FileType::Directory, 0o550, 0, g.gid),
+                    _ => return reply.error(Errno::ENOENT),
+                };
+                return reply.attr(&TTL, &attr);
+            }
         }
         if let Some((uid, sub)) = parse_user_ino(ino.0) {
             if let Some(u) = MOCK_USERS.iter().find(|u| u.uid == uid) {
