@@ -1,6 +1,6 @@
 use fuser::{
     Config, Errno, FileAttr, FileHandle, FileType, Filesystem, Generation, INodeNo, MountOption,
-    ReplyAttr, ReplyDirectory, ReplyEntry, Request, SessionACL,
+    ReplyAttr, ReplyData, ReplyDirectory, ReplyEntry, Request, SessionACL,
 };
 use std::ffi::OsStr;
 use std::time::{Duration, UNIX_EPOCH};
@@ -9,11 +9,13 @@ const TTL: Duration = Duration::from_secs(1);
 
 // Static inode table (per docs/iamfs-fuse-rust-design.md §3.2)
 const INO_USERS_BY_ID: u64 = 3;
+const INO_USERS_BY_NAME: u64 = 4;
 const INO_GROUPS_BY_ID: u64 = 7;
 
 // User attribute sub-IDs (per docs/iamfs-fuse-rust-design.md §3.1)
 const SUB_USERNAME: u64 = 1;
 const SUB_SHELL: u64 = 3;
+const SUB_BY_NAME_LINK: u64 = 0xFFFF; // virtual symlink in users/by-name/
 
 // Group sub-IDs (per docs/iamfs-fuse-rust-design.md §3.1)
 const SUB_MEMBERS_DIR: u64 = 3;
@@ -207,6 +209,11 @@ impl Filesystem for IamFs {
                 }
             }
         }
+        if parent.0 == INO_USERS_BY_NAME {
+            if let Some(u) = MOCK_USERS.iter().find(|u| u.username == name) {
+                return reply.entry(&TTL, &make_attr(user_ino(u.uid, SUB_BY_NAME_LINK), FileType::Symlink, 0o777, u.uid, u.gid), Generation(0));
+            }
+        }
         if parent.0 == INO_GROUPS_BY_ID {
             if let Ok(gid) = name.parse::<u32>() {
                 if let Some(g) = MOCK_GROUPS.iter().find(|g| g.gid == gid) {
@@ -253,10 +260,19 @@ impl Filesystem for IamFs {
                 let attr = match sub {
                     0 => make_attr(ino.0, FileType::Directory, 0o500, u.uid, u.gid),
                     SUB_USERNAME | SUB_SHELL => make_attr(ino.0, FileType::RegularFile, 0o400, u.uid, u.gid),
+                    SUB_BY_NAME_LINK => make_attr(ino.0, FileType::Symlink, 0o777, u.uid, u.gid),
                     _ => return reply.error(Errno::ENOENT),
                 };
                 return reply.attr(&TTL, &attr);
             }
+        }
+        reply.error(Errno::ENOENT);
+    }
+
+    fn readlink(&self, _req: &Request, ino: INodeNo, reply: ReplyData) {
+        if let Some((uid, SUB_BY_NAME_LINK)) = parse_user_ino(ino.0) {
+            let target = format!("../by-id/{uid}");
+            return reply.data(target.as_bytes());
         }
         reply.error(Errno::ENOENT);
     }
