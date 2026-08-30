@@ -47,7 +47,7 @@ fn user_dir_uid(ino: u64) -> Option<u32> {
     if uid > 0 && sub == 0 { Some(uid) } else { None }
 }
 
-fn make_attr(ino: u64, kind: FileType) -> FileAttr {
+fn make_attr(ino: u64, kind: FileType, perm: u16, uid: u32, gid: u32) -> FileAttr {
     FileAttr {
         ino: INodeNo(ino),
         size: 0,
@@ -57,29 +57,7 @@ fn make_attr(ino: u64, kind: FileType) -> FileAttr {
         ctime: UNIX_EPOCH,
         crtime: UNIX_EPOCH,
         kind,
-        perm: if kind == FileType::Directory { 0o755 } else { 0o444 },
-        nlink: 1,
-        uid: 0,
-        gid: 0,
-        rdev: 0,
-        flags: 0,
-        blksize: 512,
-    }
-}
-
-// User profile directory: owned by user, read+execute only (read-only mode)
-// per docs/iamfs-abstract.md §4
-fn user_dir_attr(uid: u32, gid: u32) -> FileAttr {
-    FileAttr {
-        ino: INodeNo(user_dir_ino(uid)),
-        size: 0,
-        blocks: 0,
-        atime: UNIX_EPOCH,
-        mtime: UNIX_EPOCH,
-        ctime: UNIX_EPOCH,
-        crtime: UNIX_EPOCH,
-        kind: FileType::Directory,
-        perm: 0o500,
+        perm,
         nlink: 1,
         uid,
         gid,
@@ -90,12 +68,12 @@ fn user_dir_attr(uid: u32, gid: u32) -> FileAttr {
 }
 
 fn static_attr(ino: u64) -> Option<FileAttr> {
-    let kind = match ino {
-        1 | 2 | 3 | 4 | 6 | 7 | 8 | 10 => FileType::Directory,
-        5 | 9 => FileType::RegularFile,
+    let (kind, perm) = match ino {
+        1 | 2 | 3 | 4 | 6 | 7 | 8 | 10 => (FileType::Directory, 0o755),
+        5 | 9 => (FileType::RegularFile, 0o444),
         _ => return None,
     };
-    Some(make_attr(ino, kind))
+    Some(make_attr(ino, kind, perm, 0, 0))
 }
 
 fn parent_of(ino: u64) -> u64 {
@@ -108,12 +86,13 @@ impl Filesystem for IamFs {
     fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         let name = name.to_str().unwrap_or("");
         if let Some(e) = STATIC_ENTRIES.iter().find(|e| e.0 == parent.0 && e.1 == name) {
-            return reply.entry(&TTL, &make_attr(e.2, e.3), Generation(0));
+            let perm = if e.3 == FileType::Directory { 0o755 } else { 0o444 };
+            return reply.entry(&TTL, &make_attr(e.2, e.3, perm, 0, 0), Generation(0));
         }
         if parent.0 == INO_USERS_BY_ID {
             if let Ok(uid) = name.parse::<u32>() {
                 if let Some(u) = MOCK_USERS.iter().find(|u| u.uid == uid) {
-                    return reply.entry(&TTL, &user_dir_attr(u.uid, u.gid), Generation(0));
+                    return reply.entry(&TTL, &make_attr(user_dir_ino(u.uid), FileType::Directory, 0o500, u.uid, u.gid), Generation(0));
                 }
             }
         }
@@ -126,7 +105,7 @@ impl Filesystem for IamFs {
         }
         if let Some(uid) = user_dir_uid(ino.0) {
             if let Some(u) = MOCK_USERS.iter().find(|u| u.uid == uid) {
-                return reply.attr(&TTL, &user_dir_attr(u.uid, u.gid));
+                return reply.attr(&TTL, &make_attr(ino.0, FileType::Directory, 0o500, u.uid, u.gid));
             }
         }
         reply.error(Errno::ENOENT);
