@@ -229,4 +229,4 @@ To run BATS testing inside an unprivileged test container:
    ```bash
    iamfs -o config=/tmp/etc/iamfs.conf,ro /tmp/iam_mount
    ```
-3. **Assert:** Run `bats iamfs-read-only-tests.bats`. FUSE processes standard VFS calls from Bash and passes them to the `MockBackend`, yielding deterministic and unprivileged file verification.
+3. **Assert:** Run `bats tests/acceptance/iamfs-read-only-tests.bats`. FUSE processes standard VFS calls from Bash and passes them to the `MockBackend`, yielding deterministic and unprivileged file verification.

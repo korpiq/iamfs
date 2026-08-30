@@ -19,7 +19,7 @@
 #
 #     export SUT_BIN="/path/to/compiled/iamfs"
 #     export TEST_CONF="/path/to/test-iamfs.conf"
-#     bats iamfs-read-only-tests.bats
+#     bats tests/acceptance/iamfs-read-only-tests.bats
 #
 # ==============================================================================
 
