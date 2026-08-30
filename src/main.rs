@@ -15,6 +15,9 @@ const INO_GROUPS_BY_ID: u64 = 7;
 const SUB_USERNAME: u64 = 1;
 const SUB_SHELL: u64 = 3;
 
+// Group sub-IDs (per docs/iamfs-fuse-rust-design.md §3.1)
+const SUB_MEMBERS_DIR: u64 = 3;
+
 // (parent_ino, name, child_ino, kind)
 const STATIC_ENTRIES: &[(u64, &str, u64, FileType)] = &[
     (1, "users",   2, FileType::Directory),
@@ -211,6 +214,11 @@ impl Filesystem for IamFs {
                 }
             }
         }
+        if let Some((gid, 0)) = parse_group_ino(parent.0) {
+            if MOCK_GROUPS.iter().any(|g| g.gid == gid) && name == "members" {
+                return reply.entry(&TTL, &make_attr(group_ino(gid, SUB_MEMBERS_DIR), FileType::Directory, 0o500, 0, 0), Generation(0));
+            }
+        }
         if let Some((uid, 0)) = parse_user_ino(parent.0) {
             if let Some(u) = MOCK_USERS.iter().find(|u| u.uid == uid) {
                 let sub = match name {
@@ -234,6 +242,7 @@ impl Filesystem for IamFs {
             if let Some(g) = MOCK_GROUPS.iter().find(|g| g.gid == gid) {
                 let attr = match sub {
                     0 => make_attr(ino.0, FileType::Directory, 0o550, 0, g.gid),
+                    SUB_MEMBERS_DIR => make_attr(ino.0, FileType::Directory, 0o500, 0, 0),
                     _ => return reply.error(Errno::ENOENT),
                 };
                 return reply.attr(&TTL, &attr);
