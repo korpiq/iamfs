@@ -15,6 +15,7 @@ const INO_GROUPS_BY_ID: u64 = 7;
 // User attribute sub-IDs (per docs/iamfs-fuse-rust-design.md §3.1)
 const SUB_USERNAME: u64 = 1;
 const SUB_SHELL: u64 = 3;
+const SUB_USER_YAML: u64 = 5;
 const SUB_BY_NAME_LINK: u64 = 0xFFFF; // virtual symlink in users/by-name/
 
 // Group sub-IDs (per docs/iamfs-fuse-rust-design.md §3.1)
@@ -298,10 +299,12 @@ impl Filesystem for IamFs {
                 let sub = match name {
                     "username" => Some(SUB_USERNAME),
                     "shell" => Some(SUB_SHELL),
+                    "yaml" => Some(SUB_USER_YAML),
                     _ => None,
                 };
                 if let Some(sub) = sub {
-                    return reply.entry(&TTL, &make_attr(user_ino(uid, sub), FileType::RegularFile, 0o400, u.uid, u.gid), Generation(0));
+                    let size = if sub == SUB_USER_YAML { user_yaml(u).len() as u64 } else { 0 };
+                    return reply.entry(&TTL, &make_attr_sz(user_ino(uid, sub), FileType::RegularFile, 0o400, u.uid, u.gid, size), Generation(0));
                 }
             }
         }
@@ -329,6 +332,7 @@ impl Filesystem for IamFs {
                 let attr = match sub {
                     0 => make_attr(ino.0, FileType::Directory, 0o500, u.uid, u.gid),
                     SUB_USERNAME | SUB_SHELL => make_attr(ino.0, FileType::RegularFile, 0o400, u.uid, u.gid),
+                    SUB_USER_YAML => make_attr_sz(ino.0, FileType::RegularFile, 0o400, u.uid, u.gid, user_yaml(u).len() as u64),
                     SUB_BY_NAME_LINK => make_attr(ino.0, FileType::Symlink, 0o777, u.uid, u.gid),
                     _ => return reply.error(Errno::ENOENT),
                 };
@@ -339,9 +343,12 @@ impl Filesystem for IamFs {
     }
 
     fn read(&self, _req: &Request, ino: INodeNo, _fh: FileHandle, offset: u64, size: u32, _flags: OpenFlags, _lock: Option<LockOwner>, reply: ReplyData) {
-        let content: Option<String> = match ino.0 {
-            5 => Some(users_yaml()),
-            _ => None,
+        let content: Option<String> = if ino.0 == 5 {
+            Some(users_yaml())
+        } else if let Some((uid, SUB_USER_YAML)) = parse_user_ino(ino.0) {
+            MOCK_USERS.iter().find(|u| u.uid == uid).map(user_yaml)
+        } else {
+            None
         };
         if let Some(c) = content {
             let bytes = c.as_bytes();
