@@ -10,6 +10,10 @@ const TTL: Duration = Duration::from_secs(1);
 // Static inode table (per docs/iamfs-fuse-rust-design.md §3.2)
 const INO_USERS_BY_ID: u64 = 3;
 
+// User attribute sub-IDs (per docs/iamfs-fuse-rust-design.md §3.1)
+const SUB_USERNAME: u64 = 1;
+const SUB_SHELL: u64 = 3;
+
 // (parent_ino, name, child_ino, kind)
 const STATIC_ENTRIES: &[(u64, &str, u64, FileType)] = &[
     (1, "users",   2, FileType::Directory),
@@ -27,24 +31,26 @@ const STATIC_ENTRIES: &[(u64, &str, u64, FileType)] = &[
 struct MockUser {
     uid: u32,
     gid: u32,
+    username: &'static str,
+    shell: &'static str,
 }
 
 const MOCK_USERS: &[MockUser] = &[
-    MockUser { uid: 1001, gid: 1001 },
-    MockUser { uid: 1002, gid: 1002 },
+    MockUser { uid: 1001, gid: 1001, username: "alice", shell: "/bin/bash" },
+    MockUser { uid: 1002, gid: 1002, username: "bob",   shell: "/bin/zsh"  },
 ];
 
 // Dynamic inode formula (per docs/iamfs-fuse-rust-design.md §3.1)
-// Bits 62-32: uid, bits 31-0: sub-id (0 = the directory itself)
-fn user_dir_ino(uid: u32) -> u64 {
-    (uid as u64) << 32
+// Class bits 63-62 = 00 for users; bits 60-32 = uid; bits 31-0 = sub-id
+fn user_ino(uid: u32, sub: u64) -> u64 {
+    (uid as u64) << 32 | sub
 }
 
-// If ino is a user directory inode, return the uid; otherwise None
-fn user_dir_uid(ino: u64) -> Option<u32> {
+// Return (uid, sub-id) for any user-class inode; None for static or non-user inodes
+fn parse_user_ino(ino: u64) -> Option<(u32, u64)> {
+    if ino >> 62 != 0 { return None; }
     let uid = ((ino >> 32) & 0x1FFF_FFFF) as u32;
-    let sub = ino & 0xFFFF_FFFF;
-    if uid > 0 && sub == 0 { Some(uid) } else { None }
+    if uid > 0 { Some((uid, ino & 0xFFFF_FFFF)) } else { None }
 }
 
 fn make_attr(ino: u64, kind: FileType, perm: u16, uid: u32, gid: u32) -> FileAttr {
@@ -87,35 +93,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn user_dir_ino_encodes_uid_in_upper_32_bits() {
-        assert_eq!(user_dir_ino(1001), 1001_u64 << 32);
+    fn user_ino_encodes_uid_and_sub() {
+        assert_eq!(user_ino(1001, 0), 1001_u64 << 32);
+        assert_eq!(user_ino(1001, SUB_USERNAME), (1001_u64 << 32) | SUB_USERNAME);
     }
 
     #[test]
-    fn user_dir_uid_round_trips() {
-        assert_eq!(user_dir_uid(user_dir_ino(1001)), Some(1001));
-        assert_eq!(user_dir_uid(user_dir_ino(1002)), Some(1002));
+    fn parse_user_ino_round_trips() {
+        assert_eq!(parse_user_ino(user_ino(1001, 0)), Some((1001, 0)));
+        assert_eq!(parse_user_ino(user_ino(1002, SUB_SHELL)), Some((1002, SUB_SHELL)));
     }
 
     #[test]
-    fn user_dir_uid_rejects_static_inodes() {
-        // Static inodes 1-10 must not be misidentified as user directories
+    fn parse_user_ino_rejects_static_inodes() {
+        // Static inodes 1-10 have uid bits == 0, so they must not match
         for ino in 1..=10 {
-            assert_eq!(user_dir_uid(ino), None, "inode {ino} wrongly identified as user dir");
+            assert_eq!(parse_user_ino(ino), None, "inode {ino} wrongly identified as user inode");
         }
     }
 
     #[test]
-    fn user_dir_uid_rejects_non_zero_sub_id() {
-        // An inode with uid=1001 but sub-id=1 is a user attribute file, not the directory
-        let attr_file_ino = user_dir_ino(1001) | 1;
-        assert_eq!(user_dir_uid(attr_file_ino), None);
+    fn parse_user_ino_rejects_group_class() {
+        // Group inodes have bit 62 set and must not be parsed as user inodes
+        let group_ino = (1_u64 << 62) | (2001_u64 << 32);
+        assert_eq!(parse_user_ino(group_ino), None);
     }
 
     #[test]
     fn static_attr_returns_none_for_unknown_inode() {
         assert!(static_attr(99).is_none());
-        assert!(static_attr(user_dir_ino(1001)).is_none());
+        assert!(static_attr(user_ino(1001, 0)).is_none());
     }
 
     #[test]
@@ -136,6 +143,12 @@ mod tests {
         assert_eq!(parent_of(3), 2); // users/by-id parent is users
         assert_eq!(parent_of(7), 6); // groups/by-id parent is groups
     }
+
+    #[test]
+    fn user_attribute_inodes_have_correct_sub_ids() {
+        assert_eq!(user_ino(1001, SUB_USERNAME) & 0xFFFF_FFFF, SUB_USERNAME);
+        assert_eq!(user_ino(1001, SUB_SHELL) & 0xFFFF_FFFF, SUB_SHELL);
+    }
 }
 
 impl Filesystem for IamFs {
@@ -148,7 +161,19 @@ impl Filesystem for IamFs {
         if parent.0 == INO_USERS_BY_ID {
             if let Ok(uid) = name.parse::<u32>() {
                 if let Some(u) = MOCK_USERS.iter().find(|u| u.uid == uid) {
-                    return reply.entry(&TTL, &make_attr(user_dir_ino(u.uid), FileType::Directory, 0o500, u.uid, u.gid), Generation(0));
+                    return reply.entry(&TTL, &make_attr(user_ino(u.uid, 0), FileType::Directory, 0o500, u.uid, u.gid), Generation(0));
+                }
+            }
+        }
+        if let Some((uid, 0)) = parse_user_ino(parent.0) {
+            if let Some(u) = MOCK_USERS.iter().find(|u| u.uid == uid) {
+                let sub = match name {
+                    "username" => Some(SUB_USERNAME),
+                    "shell" => Some(SUB_SHELL),
+                    _ => None,
+                };
+                if let Some(sub) = sub {
+                    return reply.entry(&TTL, &make_attr(user_ino(uid, sub), FileType::RegularFile, 0o400, u.uid, u.gid), Generation(0));
                 }
             }
         }
@@ -159,9 +184,14 @@ impl Filesystem for IamFs {
         if let Some(a) = static_attr(ino.0) {
             return reply.attr(&TTL, &a);
         }
-        if let Some(uid) = user_dir_uid(ino.0) {
+        if let Some((uid, sub)) = parse_user_ino(ino.0) {
             if let Some(u) = MOCK_USERS.iter().find(|u| u.uid == uid) {
-                return reply.attr(&TTL, &make_attr(ino.0, FileType::Directory, 0o500, u.uid, u.gid));
+                let attr = match sub {
+                    0 => make_attr(ino.0, FileType::Directory, 0o500, u.uid, u.gid),
+                    SUB_USERNAME | SUB_SHELL => make_attr(ino.0, FileType::RegularFile, 0o400, u.uid, u.gid),
+                    _ => return reply.error(Errno::ENOENT),
+                };
+                return reply.attr(&TTL, &attr);
             }
         }
         reply.error(Errno::ENOENT);
