@@ -1,6 +1,6 @@
 use fuser::{
-    Config, Errno, FileAttr, FileHandle, FileType, Filesystem, Generation, INodeNo, MountOption,
-    ReplyAttr, ReplyData, ReplyDirectory, ReplyEntry, Request, SessionACL,
+    Config, Errno, FileAttr, FileHandle, FileType, Filesystem, Generation, INodeNo, LockOwner,
+    MountOption, OpenFlags, ReplyAttr, ReplyData, ReplyDirectory, ReplyEntry, Request, SessionACL,
 };
 use std::ffi::OsStr;
 use std::time::{Duration, UNIX_EPOCH};
@@ -102,9 +102,13 @@ fn member_sub(username: &str) -> u64 {
 }
 
 fn make_attr(ino: u64, kind: FileType, perm: u16, uid: u32, gid: u32) -> FileAttr {
+    make_attr_sz(ino, kind, perm, uid, gid, 0)
+}
+
+fn make_attr_sz(ino: u64, kind: FileType, perm: u16, uid: u32, gid: u32, size: u64) -> FileAttr {
     FileAttr {
         ino: INodeNo(ino),
-        size: 0,
+        size,
         blocks: 0,
         atime: UNIX_EPOCH,
         mtime: UNIX_EPOCH,
@@ -121,13 +125,29 @@ fn make_attr(ino: u64, kind: FileType, perm: u16, uid: u32, gid: u32) -> FileAtt
     }
 }
 
+fn users_yaml() -> String {
+    let mut out = String::new();
+    for u in MOCK_USERS {
+        out.push_str(&format!("- uid: \"{}\"\n  username: \"{}\"\n  shell: \"{}\"\n", u.uid, u.username, u.shell));
+    }
+    out
+}
+
+fn user_yaml(u: &MockUser) -> String {
+    format!("uid: \"{}\"\nusername: \"{}\"\nshell: \"{}\"\n", u.uid, u.username, u.shell)
+}
+
 fn static_attr(ino: u64) -> Option<FileAttr> {
     let (kind, perm) = match ino {
         1 | 2 | 3 | 4 | 6 | 7 | 8 | 10 => (FileType::Directory, 0o755),
         5 | 9 => (FileType::RegularFile, 0o444),
         _ => return None,
     };
-    Some(make_attr(ino, kind, perm, 0, 0))
+    let size = match ino {
+        5 => users_yaml().len() as u64,
+        _ => 0,
+    };
+    Some(make_attr_sz(ino, kind, perm, 0, 0, size))
 }
 
 fn parent_of(ino: u64) -> u64 {
@@ -237,8 +257,9 @@ impl Filesystem for IamFs {
     fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         let name = name.to_str().unwrap_or("");
         if let Some(e) = STATIC_ENTRIES.iter().find(|e| e.0 == parent.0 && e.1 == name) {
-            let perm = if e.3 == FileType::Directory { 0o755 } else { 0o444 };
-            return reply.entry(&TTL, &make_attr(e.2, e.3, perm, 0, 0), Generation(0));
+            if let Some(a) = static_attr(e.2) {
+                return reply.entry(&TTL, &a, Generation(0));
+            }
         }
         if parent.0 == INO_USERS_BY_ID {
             if let Ok(uid) = name.parse::<u32>() {
@@ -313,6 +334,20 @@ impl Filesystem for IamFs {
                 };
                 return reply.attr(&TTL, &attr);
             }
+        }
+        reply.error(Errno::ENOENT);
+    }
+
+    fn read(&self, _req: &Request, ino: INodeNo, _fh: FileHandle, offset: u64, size: u32, _flags: OpenFlags, _lock: Option<LockOwner>, reply: ReplyData) {
+        let content: Option<String> = match ino.0 {
+            5 => Some(users_yaml()),
+            _ => None,
+        };
+        if let Some(c) = content {
+            let bytes = c.as_bytes();
+            let start = (offset as usize).min(bytes.len());
+            let end = (start + size as usize).min(bytes.len());
+            return reply.data(&bytes[start..end]);
         }
         reply.error(Errno::ENOENT);
     }
