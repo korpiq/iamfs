@@ -2,7 +2,34 @@
 
 IAMFS is a FUSE-based virtual filesystem mounted at `/iam` that exposes Linux identity and access management (IAM) resources as navigable files. Users, groups, and memberships are managed with standard shell primitives (`mkdir`, `rm`, `ln -s`, `echo`) instead of `useradd`/`gpasswd`/etc.
 
-The Rust implementation does not exist yet. The existing documents and tests define what it must do.
+## Prerequisites
+
+| Requirement | Notes |
+|---|---|
+| Rust 1.85+ | Install via [rustup](https://rustup.rs) |
+| `libfuse3-dev` | Debian/Ubuntu: `sudo apt install libfuse3-dev`; Fedora: `sudo dnf install fuse3-devel` |
+| `fusermount3` | Comes with `fuse3` package |
+| `bats` | For acceptance tests: `sudo apt install bats` or `brew install bats-core` |
+
+## Installation
+
+```bash
+./install.sh
+```
+
+This builds the release binary, installs it to `/usr/local/bin/iamfs`, enables `user_allow_other` in `/etc/fuse.conf` (required for non-root mounts with `-o allow_other`), and creates the `/iam` mount point.
+
+## Mounting
+
+```bash
+iamfs -o allow_other,ro /iam
+```
+
+Unmount with:
+
+```bash
+fusermount -u /iam
+```
 
 ## Rules
 
@@ -17,17 +44,10 @@ Project rules are kept in `rules/`. Before taking any action, check whether any 
 | `docs/iamfs-mock-spec.md` | Mock backend dataset schema and `IdentityBackend` trait implementation for testing |
 | `tests/acceptance/iamfs-read-only-tests.bats` | Black-box acceptance tests for read-only mode |
 
-## Build & Test
+## Testing
 
 ```bash
-cargo build --release
-cargo test
+./test.sh
 ```
 
-BATS acceptance tests (requires `bats`, `fusermount`, and a running `iamfs` binary):
-
-```bash
-export SUT_BIN="./target/release/iamfs"
-export TEST_CONF="/etc/iamfs/iamfs.conf"
-bats tests/acceptance/iamfs-read-only-tests.bats
-```
+This builds the project, runs Rust unit tests, and runs the BATS acceptance suite. The acceptance tests require `bats` and `user_allow_other` enabled in `/etc/fuse.conf` (done by `install.sh`).
